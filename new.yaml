@@ -1,17 +1,55 @@
-apiVersion: crd.projectcalico.org/v1
-kind: GlobalNetworkPolicy
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
 metadata:
-  name: allow-nginx-gateway-apiserver-egress
+  name: inherit-namespace-labels
 spec:
-  namespaceSelector: projectcalico.org/name == "nginx-gateway"
-  order: 100
-  types:
-    - Egress
-  egress:
-    - action: Allow
-      protocol: TCP
-      destination:
-        nets:
-          - 10.236.0.1/32
-        ports:
-          - 443
+  failurePolicy: Ignore              # if Kyverno is down, creates still succeed (without labels)
+  matchConstraints:
+    # only namespaces that actually carry the labels
+    namespaceSelector:
+      matchExpressions:
+        - key: team
+          operator: Exists
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["*"]             # all resources, no subresources
+        scope: "Namespaced"
+    excludeResourceRules:
+      # high-churn or system-generated objects
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["events", "endpoints"]
+      - apiGroups: ["events.k8s.io", "coordination.k8s.io", "discovery.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["*"]
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["controllerrevisions"]
+      - apiGroups: ["authorization.k8s.io", "authentication.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["*"]
+      - apiGroups: ["wgpolicyk8s.io", "reports.kyverno.io", "openreports.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["*"]
+  variables:
+    - name: nsLabels
+      expression: "namespaceObject.metadata.?labels.orValue({})"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            metadata: Object.metadata{
+              labels: {
+                ?'team': variables.nsLabels[?'team'],
+                ?'env': variables.nsLabels[?'env']
+              }
+            }
+          }
